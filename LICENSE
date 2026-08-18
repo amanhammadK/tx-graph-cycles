@@ -5,3 +5,13 @@ This software is proprietary and confidential. Unauthorized copying, modificatio
 Licensed only to purchasers for use in their commercial products.
 
 For licensing inquiries, contact: writerplusartist@gmail.com
+
+## Third-Party Licenses
+
+This software includes model weights derived from DistilBERT, which is licensed under the Apache License 2.0.
+
+### DistilBERT
+- Copyright (c) 2019-2020 Hugging Face Inc.
+- Licensed under the Apache License, Version 2.0
+- You may obtain a copy of the License at http://www.apache.org/licenses/LICENSE-2.0
+- The model weights in the weights/ directory are derived from DistilBERT
