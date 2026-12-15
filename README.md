@@ -1,295 +1,207 @@
-# Fincrime Transformer
+# tx-graph-cycles
 
-[![TypeScript](https://img.shields.io/badge/typescript-5.0+-3178C6.svg?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
-[![Python 3.11+](https://img.shields.io/badge/python-3.11+-3776AB.svg?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/downloads/)
-[![PyTorch](https://img.shields.io/badge/pytorch-2.0+-EE4C2C.svg?style=for-the-badge&logo=pytorch&logoColor=white)](https://pytorch.org/)
-[![Node.js](https://img.shields.io/badge/node.js-18+-339933.svg?style=for-the-badge&logo=node.js&logoColor=white)](https://nodejs.org/)
-[![License](https://img.shields.io/badge/license-commercial-FF6B6B.svg?style=for-the-badge)](LICENSE)
+Pure-Python directed temporal transaction-graph analyzer for financial crime and AML typology detection over CSV and JSONL transfer ledgers.
 
-> Enterprise-grade financial crime detection engine with real-time transaction scoring, multi-rule fraud analysis, and transformer-based inference.
+`tx-graph-cycles` has zero third-party runtime dependencies (Python 3.10+ standard library only) and outputs structured JSON, Markdown reports, and Graphviz DOT graphs.
 
----
+## Detected Typologies
 
-## Overview
-
-Fincrime Transformer is a hybrid TypeScript/Python fraud detection system that combines rule-based transaction analysis with transformer-based classification. It evaluates financial transactions against 7 fraud detection rules and produces risk scores with detailed explanations.
-
-### Key Features
-
-- **7 Fraud Detection Rules** -- Amount anomaly, velocity, merchant pattern, time pattern, round amount, international, IP/location
-- **Real-Time Scoring** -- Sub-10ms risk assessment per transaction
-- **Risk Levels** -- Low / Medium / High / Critical classification
-- **Transformer Inference** -- DistilBERT-based classification via HuggingFace
-- **MCP Server** -- Tool-based fraud detection for AI agent workflows
-- **Type-Safe Core** -- Full TypeScript implementation with strict typing
-- **Configurable Thresholds** -- Tunable rule parameters per deployment
-
----
+- **Round-tripping cycles (`A -> B -> C -> A`):** Iterative Tarjan strongly connected component (SCC) decomposition paired with depth-bounded Johnson elementary circuit enumeration and chronological, amount-consistent multiedge chain matching across cycle rotations.
+- **Smurfing / structuring bursts:** Rolling-window detection of repeated transfers clustered below a configurable reporting threshold (default `[8,000, 10,000)`), deduplicated across outbound, inbound, and account-pair views.
+- **High-velocity pass-through mule accounts:** Sliding-window inflow/outflow parity scoring paired with FIFO cash-flow matching to verify funds enter before leaving and measure average dwell time.
+- **Fan-out / fan-in bursts:** Rolling-window distinct-counterparty scatter (`fan_out`) and consolidation (`fan_in`) detection with coefficient-of-variation (CV) scoring to surface uniform split transfers.
 
 ## Architecture
 
+```text
+  CSV / JSONL Ledger (file or stdin)
+                 |
+                 v
+       +-------------------+
+       |   parser.py       |  Flexible column aliases, ISO-8601 / epoch timestamps,
+       |                   |  strict amount & schema validation
+       +-------------------+
+                 |
+                 v
+       +-------------------+
+       |   graph.py        |  Chronologically sorted directed temporal multigraph
+       |                   |  + iterative Tarjan SCC decomposition
+       +-------------------+
+                 |
+                 +----------------------+----------------------+----------------------+
+                 |                      |                      |                      |
+                 v                      v                      v                      v
+        +-----------------+    +-----------------+    +-----------------+    +-----------------+
+        | Bounded Johnson |    |  Structuring    |    |  Pass-Through   |    |  Fan-Out/Fan-In |
+        | Temporal Cycles |    | Sliding Window  |    |   FIFO Mules    |    |  Degree Bursts  |
+        +-----------------+    +-----------------+    +-----------------+    +-----------------+
+                 |                      |                      |                      |
+                 +----------------------+----------------------+----------------------+
+                                        |
+                                        v
+                              +-------------------+
+                              |   analyzer.py     |  Per-account risk aggregation
+                              |   formatters.py   |  -> JSON | Markdown | Graphviz DOT
+                              +-------------------+
 ```
-┌──────────────────────────────────────────────────────────────────┐
-│                     Transaction Input                             │
-│               (JSON / API / MCP Tool Call)                        │
-└───────────────────────────┬──────────────────────────────────────┘
-                            │
-┌───────────────────────────▼──────────────────────────────────────┐
-│                    MCP Server (stdio)                             │
-│                   src/mcpServer.ts                                │
-└───────────────────────────┬──────────────────────────────────────┘
-                            │
-┌───────────────────────────▼──────────────────────────────────────┐
-│                  Fraud Detection Engine                           │
-│                   src/core.ts (115 lines)                         │
-│                                                                   │
-│  ┌────────────────────────────────────────────────────────────┐  │
-│  │  Rule Evaluation Pipeline                                   │  │
-│  │                                                             │  │
-│  │  1. Amount Anomaly   (z-score > 3 or 3x mean)     → 30pts │  │
-│  │  2. Velocity         (5+/hour, 20+/day, >$10k/day) → 25pts │  │
-│  │  3. Merchant Pattern (10+ same, 8+ unique)         → 15pts │  │
-│  │  4. Time Pattern     (1-5 AM with history)          → 10pts │  │
-│  │  5. Round Amount     ($100+ multiples of 100)        → 5pts │  │
-│  │  6. International    (non-domestic location)         → 10pts │  │
-│  │  7. Missing Location (no IP or location data)        → 5pts │  │
-│  └────────────────────────────────────────────────────────────┘  │
-│                              │                                    │
-│                    ┌─────────▼──────────┐                        │
-│                    │  Risk Score (0-100) │                        │
-│                    │  + Risk Level       │                        │
-│                    │  + Triggered Rules  │                        │
-│                    └────────────────────┘                        │
-└──────────────────────────────────────────────────────────────────┘
-                            │
-┌───────────────────────────▼──────────────────────────────────────┐
-│                   Python Transformer Layer                        │
-│                inference.py (DistilBERT classifier)               │
-└──────────────────────────────────────────────────────────────────┘
-```
-
----
-
-## Performance
-
-| Metric | Value |
-|---|---|
-| Rule Evaluation | <5ms |
-| Transformer Inference | <100ms |
-| Total Latency | <10ms (rules only) |
-| Model Size | ~250 MB (DistilBERT) |
-| Max Transactions/sec | 10,000+ |
-
-### Risk Score Thresholds
-
-| Score Range | Risk Level | Action |
-|---|---|---|
-| 0 -- 24 | Low | Auto-approve |
-| 25 -- 49 | Medium | Flag for review |
-| 50 -- 69 | High | Hold + manual review |
-| 70 -- 100 | Critical | Block + alert |
-
----
 
 ## Installation
 
-### From Source
+Requires Python 3.10 or newer.
 
 ```bash
-git clone https://github.com/amanhammadK/fincrime-transformer.git
-cd fincrime-transformer
-
-# TypeScript dependencies
-npm install
-
-# Python dependencies
-python -m venv venv
-source venv/bin/activate   # Windows: venv\Scripts\activate
-pip install -r requirements.txt
+pip install git+https://github.com/amanhammadK/tx-graph-cycles.git
 ```
 
-### Docker
+For local development:
 
 ```bash
-docker build -t fincrime-transformer:latest .
-docker run -p 8080:8080 fincrime-transformer:latest
+git clone https://github.com/amanhammadK/tx-graph-cycles.git
+cd tx-graph-cycles
+pip install -e ".[dev]"
 ```
 
-### Requirements
+## Input Format
 
-- Node.js 18+
-- Python 3.11+
-- PyTorch 2.0+
-- 4 GB RAM minimum
+Accepts CSV or JSONL ledgers with four required fields (common column aliases such as `source`/`from`, `target`/`to`, `value`, and `ts` are accepted automatically) plus optional `tx_id`, `currency`, and extra metadata columns:
 
----
+```csv
+tx_id,src,dst,amount,timestamp,currency
+TX-0001,SHELL_A,SHELL_B,45000.00,2026-03-01T08:15:00Z,USD
+TX-0002,SHELL_B,SHELL_C,44100.00,2026-03-01T09:15:00Z,USD
+TX-0003,SHELL_C,SHELL_A,43250.00,2026-03-01T10:45:00Z,USD
+```
+
+Timestamps may be ISO-8601 strings (with or without timezone offset) or numeric POSIX epochs in seconds or milliseconds.
 
 ## Quick Start
 
-### TypeScript API
+Generate a deterministic synthetic ledger with embedded typologies and pipe it straight into `analyze`:
 
-```typescript
-import { processItem } from "./src/core";
-
-const input = JSON.stringify({
-  transaction: {
-    id: "txn_001",
-    amount: 5000,
-    timestamp: "2024-01-15T14:30:00Z",
-    merchant: "ElectroMart",
-    location: "US",
-    cardId: "card_123",
-    ipAddress: "192.168.1.1"
-  },
-  recentTransactions: [
-    { id: "txn_prev", amount: 50, timestamp: "2024-01-15T10:00:00Z", merchant: "CoffeeShop", cardId: "card_123" }
-  ]
-});
-
-const result = await processItem(input);
-console.log(result);
-// {
-//   transactionId: "txn_001",
-//   riskScore: 30,
-//   riskLevel: "medium",
-//   flags: ["amount_anomaly"],
-//   rules: [...]
-// }
+```bash
+tx-graph-cycles generate-sample --background-tx 40 | tx-graph-cycles analyze - --format markdown
 ```
 
-### Python Transformer
+Sample output:
+
+```markdown
+# Transaction Graph Analysis Report
+
+## Ledger Summary
+
+| Metric | Value |
+| --- | ---: |
+| Transactions | 67 |
+| Accounts | 40 |
+| Directed account pairs | 56 |
+| Non-trivial SCCs | 3 |
+| Total volume | 400,742.57 |
+| Time span | 45.83h |
+| Total findings | 7 |
+
+## Round-Tripping Cycles (3)
+
+| Path | Hops | Initial | Final | Retention | Duration | Risk |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `SHELL_A -> SHELL_B -> SHELL_C -> SHELL_A` | 3 | 45,000.00 | 43,250.00 | 96.1% | 2.50h | 0.81 |
+| `RING_1 -> RING_2 -> RING_3 -> RING_4 -> RING_1` | 4 | 18,500.00 | 17,450.00 | 94.3% | 4.00h | 0.80 |
+| `CORP_06 -> CORP_10 -> CORP_06` | 2 | 904.54 | 987.52 | 109.2% | 20.05h | 0.49 |
+
+## Structuring / Smurfing (1)
+
+| Entity | Direction | Count | Avg Amount | Total | Threshold | Duration | Risk |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `SMURF_SRC -> SMURF_VAULT` | pair | 4 | 9,595.00 | 38,380.00 | 10,000.00 | 6.50h | 0.71 |
+
+## Pass-Through Mule Accounts (1)
+
+| Account | Inflow | Outflow | Parity | Avg Dwell | In/Out Tx | Risk |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `MULE_01` | 19,500.00 | 19,100.00 | 97.9% | 24.7m | 3/3 | 0.87 |
+
+## Fan-Out / Fan-In Bursts (2)
+
+| Hub | Type | Counterparties | Tx | Total | Amount CV | Duration | Risk |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `GATHER_HUB` | fan_in | 5 | 5 | 15,800.00 | 0.01 | 36.0m | 0.71 |
+| `SCATTER_HUB` | fan_out | 5 | 5 | 12,475.00 | 0.01 | 32.0m | 0.71 |
+```
+
+Export flagged subgraphs to Graphviz DOT and render with `dot`:
+
+```bash
+tx-graph-cycles analyze ledger.csv --format dot -o findings.dot
+dot -Tsvg findings.dot -o findings.svg
+```
+
+Use in CI or batch screening pipelines with non-zero exit code on detections:
+
+```bash
+tx-graph-cycles analyze transfers.jsonl --format json --fail-on-findings -o report.json
+```
+
+Exit codes: `0` (success / no findings under `--fail-on-findings`), `1` (input or configuration error), `2` (findings detected with `--fail-on-findings`).
+
+## CLI Reference
+
+### Subcommands
+
+| Subcommand | Description |
+| --- | --- |
+| `analyze <input>` | Run anomaly detectors over a CSV/JSONL ledger (or `-` for stdin) and emit JSON, Markdown, or DOT |
+| `summary <input>` | Print structural, SCC, and volume statistics for a ledger in JSON or Markdown |
+| `generate-sample` | Write a deterministic synthetic CSV or JSONL ledger with embedded AML typologies |
+
+### Key `analyze` Flags
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `-f, --format` | `markdown` | Output format: `json`, `markdown`, or `dot` |
+| `-o, --output` | stdout | Write output to a file path |
+| `--input-format` | `auto` | Force `csv` or `jsonl` input parsing |
+| `--detectors` | `all` | Comma-separated subset of `cycles,structuring,mules,bursts` |
+| `--min-cycle-len` / `--max-cycle-len` | `2` / `6` | Hop-length bounds for Johnson elementary cycle search |
+| `--cycle-window-hours` | `48.0` | Maximum elapsed hours from first to last hop in a cycle |
+| `--amount-tolerance` | `0.15` | Allowed fractional amount drift per hop and relative to initial transfer |
+| `--cycle-min-amount` | `100.0` | Minimum transaction amount included in cycle search |
+| `--reporting-threshold` | `10000.0` | Reporting threshold ceiling for structuring detection |
+| `--structuring-ratio` | `0.80` | Lower bound fraction of threshold (e.g. `0.80` -> `[8000, 10000)`) |
+| `--structuring-min-count` | `3` | Minimum near-threshold transfers required in a structuring window |
+| `--structuring-window-hours` | `72.0` | Rolling window length in hours for structuring detection |
+| `--mule-window-hours` | `24.0` | Rolling window length in hours for pass-through mule scoring |
+| `--mule-min-volume` | `5000.0` | Minimum inflow and outflow volume inside the mule window |
+| `--mule-balance-ratio` | `0.85` | Minimum `min(inflow, outflow) / max(inflow, outflow)` parity ratio |
+| `--mule-max-dwell-hours` | `6.0` | Maximum average FIFO dwell time between inflow and outflow |
+| `--burst-window-hours` | `6.0` | Rolling window length in hours for fan-out/fan-in burst detection |
+| `--burst-min-degree` | `4` | Minimum distinct counterparties in a burst window |
+| `--burst-min-volume` | `2000.0` | Minimum aggregate volume for a burst finding |
+| `--dot-all` | off | Include unflagged background edges when `--format dot` is selected |
+| `--fail-on-findings` | off | Exit with code `2` if one or more findings are detected |
+
+## Python API
 
 ```python
-from inference import RealPredictor
+from tx_graph_cycles import AnalysisConfig, analyze_file, render_json
 
-model = RealPredictor()
-result = model.predict("Suspicious transaction detected from unknown location.")
-print(result)
+config = AnalysisConfig(
+    max_cycle_len=5,
+    cycle_window_hours=24.0,
+    reporting_threshold=10_000.0,
+)
+report = analyze_file("ledger.csv", config=config)
+
+print(f"Total findings: {report.total_findings}")
+print(render_json(report))
 ```
 
-### CLI
+## Development
 
 ```bash
-python inference.py
+ruff format --check src tests
+ruff check src tests
+pytest -q
 ```
-
----
-
-## API Reference
-
-### `processItem(input: string, params?)`
-
-Evaluates a transaction against all fraud rules.
-
-| Parameter | Type | Description |
-|---|---|---|
-| `input` | `string` | JSON string with `transaction` and optional `recentTransactions` |
-
-**Transaction Schema:**
-
-```typescript
-{
-  id: string;
-  amount: number;
-  timestamp: string;      // ISO 8601
-  merchant: string;
-  location?: string;      // Country code
-  cardId: string;
-  ipAddress?: string;
-}
-```
-
-**Response:**
-
-```typescript
-{
-  transactionId: string;
-  riskScore: number;       // 0-100
-  riskLevel: "low" | "medium" | "high" | "critical";
-  flags: string[];         // Triggered rule names
-  rules: RuleResult[];     // Detailed rule evaluations
-  timestamp: string;       // ISO 8601
-}
-```
-
-### `RealPredictor.predict(text: string)`
-
-Transformer-based text classification for transaction descriptions.
-
----
-
-## Fraud Rules Detail
-
-| Rule | Trigger Condition | Score |
-|---|---|---|
-| `amount_anomaly` | z-score > 3 or amount > 3x historical mean | 30 |
-| `velocity` | 5+ txns/hour, 20+/day, or >$10k daily spend | 25 |
-| `merchant_pattern` | 10+ same merchant or 8+ unique merchants | 15 |
-| `time_pattern` | 1-5 AM transactions with 3+ recent unusual txns | 10 |
-| `round_amount` | Amount >= $100 and divisible by 100 | 5 |
-| `international` | Non-domestic transaction location | 10 |
-| `missing_location_data` | No IP address or location provided | 5 |
-
----
-
-## MCP Server
-
-The fraud detection engine exposes tools via MCP stdio transport:
-
-```typescript
-// Available tools:
-// - evaluate_transaction: Score a transaction for fraud risk
-// - batch_evaluate: Score multiple transactions
-// - get_rule_details: Get detailed rule configuration
-```
-
----
-
-## Testing
-
-```bash
-# TypeScript
-npm test
-
-# Python
-pytest tests/ -v
-```
-
----
-
-## Project Structure
-
-```
-fincrime-transformer/
-├── src/
-│   ├── core.ts              # Fraud detection rules engine (115 lines)
-│   ├── index.ts             # Entry point
-│   ├── mcpServer.ts         # MCP server
-│   └── inference.py         # Python transformer inference
-├── inference.py             # CLI entry point
-├── tests/                   # Test suite
-├── weights/                 # Model weights
-├── requirements.txt
-├── Dockerfile
-└── README.md
-```
-
----
-
-## Contributing
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
----
 
 ## License
 
-Commercial License. See [LICENSE](LICENSE) for details.
-
----
-
-<p align="center"><i>Fincrime Transformer -- Enterprise ML Model v1.0.0</i></p>
+MIT. See [LICENSE](LICENSE).
